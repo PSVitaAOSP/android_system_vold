@@ -89,6 +89,18 @@ enum class Table {
     kGpt,
 };
 
+/*
+ * The PlayStation Vita's vita-msif disks: files on the Sony memory card
+ * that the boot loader exposes as block devices, under a dynamic major.
+ */
+static bool isVitaMsifDisk(const std::string& sysPath) {
+    std::string driver;
+    if (!android::base::Readlink(sysPath + "/device/driver", &driver)) {
+        return false;
+    }
+    return android::base::Basename(driver) == "vita-msif";
+}
+
 static bool isVirtioBlkDevice(unsigned int major) {
     /*
      * The new emulator's "ranchu" virtual board no longer includes a goldfish
@@ -287,6 +299,10 @@ status_t Disk::readMetadata() {
             LOG(DEBUG) << "Recognized experimental block major ID " << majorId
                     << " as virtio-blk (emulator's virtual SD card device)";
             mLabel = "Virtual";
+            break;
+        }
+        if (isVitaMsifDisk(mSysPath)) {
+            mLabel = "Memory Card";
             break;
         }
         LOG(WARNING) << "Unsupported block major type " << majorId;
@@ -637,6 +653,15 @@ int Disk::getMaxMinors() {
             // drivers/block/virtio_blk.c has "#define PART_BITS 4", so max is
             // 2^4 - 1 = 15
             return 15;
+        }
+        if (isVitaMsifDisk(mSysPath)) {
+            // The disk's minors, the whole disk included
+            std::string tmp;
+            if (!ReadFileToString(mSysPath + "/range", &tmp)) {
+                LOG(ERROR) << "Failed to read max minors";
+                return -errno;
+            }
+            return atoi(tmp.c_str()) - 1;
         }
     }
     }
