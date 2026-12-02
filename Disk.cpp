@@ -29,11 +29,14 @@
 #include <android-base/logging.h>
 #include <diskconfig/diskconfig.h>
 
+#include <memory>
 #include <vector>
+#include <dirent.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -90,15 +93,29 @@ enum class Table {
 };
 
 /*
- * The PlayStation Vita's vita-msif disks: files on the Sony memory card
- * that the boot loader exposes as block devices, under a dynamic major.
+ * The PlayStation Vita's disks: files on the card that holds ux0 (the Sony
+ * memory card, or an SD card in the game card slot) that the boot loader
+ * exposes as block devices under a dynamic major (vita-msif, vita_sd_disks),
+ * children of the "vita,disks" device whichever card it is.
  */
-static bool isVitaMsifDisk(const std::string& sysPath) {
-    std::string driver;
-    if (!android::base::Readlink(sysPath + "/device/driver", &driver)) {
+static bool isVitaCardDisk(const std::string& sysPath) {
+    std::string compatible;
+    if (!ReadFileToString(sysPath + "/device/of_node/compatible", &compatible)) {
         return false;
     }
-    return android::base::Basename(driver) == "vita-msif";
+    return compatible.compare(0, compatible.find('\0'), "vita,disks") == 0;
+}
+
+/* The SD card when vita_sd_disks holds one, else the memory card */
+static const char* vitaCardLabel() {
+    std::unique_ptr<DIR, int (*)(DIR*)> dir(opendir("/sys/bus/mmc/drivers/vita-sd-disks"),
+                                            closedir);
+    for (dirent* e; dir && (e = readdir(dir.get()));) {
+        if (!strncmp(e->d_name, "mmc", 3)) {
+            return "SD card";
+        }
+    }
+    return "Memory Card";
 }
 
 static bool isVirtioBlkDevice(unsigned int major) {
@@ -301,8 +318,8 @@ status_t Disk::readMetadata() {
             mLabel = "Virtual";
             break;
         }
-        if (isVitaMsifDisk(mSysPath)) {
-            mLabel = "Memory Card";
+        if (isVitaCardDisk(mSysPath)) {
+            mLabel = vitaCardLabel();
             break;
         }
         LOG(WARNING) << "Unsupported block major type " << majorId;
@@ -654,7 +671,7 @@ int Disk::getMaxMinors() {
             // 2^4 - 1 = 15
             return 15;
         }
-        if (isVitaMsifDisk(mSysPath)) {
+        if (isVitaCardDisk(mSysPath)) {
             // The disk's minors, the whole disk included
             std::string tmp;
             if (!ReadFileToString(mSysPath + "/range", &tmp)) {
